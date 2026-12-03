@@ -21,6 +21,7 @@
 #include "BondIterators.h"
 #include "RingInfo.h"
 #include "SubstanceGroup.h"
+#include "JointRing.h"
 
 #include <algorithm>
 
@@ -146,6 +147,20 @@ RWMol &RWMol::operator=(const RWMol &other) {
 void RWMol::insertMol(const ROMol &other) {
   auto origNumAtoms = getNumAtoms();
   auto origNumBonds = getNumBonds();
+  unsigned int maxJRQueryIdx = 0;
+  std::ranges::for_each(this->atoms(), [&maxJRQueryIdx](const Atom *a) {
+    JointRingIds element;
+    if (a->getPropIfPresent(common_properties::_CXJointRingIDs, element)) {
+      if (!element.excluded.empty()) {
+        maxJRQueryIdx = std::max(maxJRQueryIdx,
+                                 *std::ranges::max_element(element.excluded));
+      }
+      if (!element.joint.empty()) {
+        maxJRQueryIdx =
+            std::max(maxJRQueryIdx, *std::ranges::max_element(element.joint));
+      }
+    }
+  });
   for (const auto oatom : other.atoms()) {
     Atom *newAt = oatom->copy();
     const bool updateLabel = false;
@@ -167,6 +182,21 @@ void RWMol::insertMol(const ROMol &other) {
         oatom->getPropIfPresent(common_properties::_ringStereoOtherAtom, val)) {
       newAt->setProp(common_properties::_ringStereoOtherAtom,
                      val + origNumAtoms, true);
+    }
+    // joint ring queries
+    JointRingIds element;
+    if (oatom->getPropIfPresent(common_properties::_CXJointRingIDs, element)) {
+      if (!element.excluded.empty()) {
+        std::ranges::for_each(element.excluded, [&maxJRQueryIdx](auto &val) {
+          val += maxJRQueryIdx + 1;
+        });
+      }
+      if (!element.joint.empty()) {
+        std::ranges::for_each(element.joint, [&maxJRQueryIdx](auto &val) {
+          val += maxJRQueryIdx + 1;
+        });
+      }
+      newAt->setProp(common_properties::_CXJointRingIDs, element);
     }
   }
 
@@ -696,26 +726,22 @@ void RWMol::batchRemoveBonds() {
   // removed bond would make removing many bonds quadratic. The bonds are then
   // removed in order of decreasing index, as before.
   std::vector<Bond *> bondsToRemove;
+  bondsToRemove.reserve(delBonds.count());
   for (auto *bond : bonds()) {
     if (bond->getIdx() < delBonds.size() && delBonds[bond->getIdx()]) {
       bondsToRemove.push_back(bond);
     }
   }
-  std::sort(bondsToRemove.begin(), bondsToRemove.end(),
-            [](const Bond *lhs, const Bond *rhs) {
-              return lhs->getIdx() > rhs->getIdx();
-            });
   // Remove the SubstanceGroups referencing any of the bonds all at once, since
   // doing it for each bond would be quadratic.
   std::vector<unsigned int> bondIndices;
   bondIndices.reserve(bondsToRemove.size());
-  for (auto it = bondsToRemove.rbegin(); it != bondsToRemove.rend(); ++it) {
-    bondIndices.push_back((*it)->getIdx());
-  }
+  std::ranges::transform(bondsToRemove, std::back_inserter(bondIndices),
+                         [](const Bond *b) { return b->getIdx(); });
   removeSubstanceGroupsReferencingBonds(*this, bondIndices);
 
   unsigned int min_idx = getNumBonds();
-  for (auto *bnd : bondsToRemove) {
+  for (auto *bnd : std::ranges::reverse_view(bondsToRemove)) {
     unsigned int idx = bnd->getIdx();
 
     min_idx = idx;

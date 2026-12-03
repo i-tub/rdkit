@@ -31,6 +31,7 @@
 #include <GraphMol/SmilesParse/SmilesWrite.h>
 #include <GraphMol/SmilesParse/SmartsWrite.h>
 #include <GraphMol/Resonance.h>
+#include <GraphMol/JointRing.h>
 #include <GraphMol/test_fixtures.h>
 
 using namespace RDKit;
@@ -5359,9 +5360,7 @@ using CountedBondQuery = CountedQuery<QueryBond::QUERYBOND_QUERY>;
 template <typename QueryType>
 class ThrowingCopyQuery : public QueryType {
  public:
-  QueryType *copy() const override {
-    throw std::runtime_error("copy failed");
-  }
+  QueryType *copy() const override { throw std::runtime_error("copy failed"); }
 };
 }  // namespace
 
@@ -5492,6 +5491,35 @@ TEST_CASE("GitHub Issue #9787: Aromaticity of Furan in macrocycle lost") {
                              16, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28});
 }
 
+TEST_CASE("insertMol and joint ring queries") {
+  auto m1 = "CC |jr:0,jr:1,-0|"_smarts;
+  REQUIRE(m1);
+  RWMol m2(*m1);
+  JointRingIds element;
+  REQUIRE(m2.getAtomWithIdx(0)->getPropIfPresent(
+      common_properties::_CXJointRingIDs, element));
+  CHECK(element.joint == std::vector<unsigned int>{0});
+  CHECK(element.excluded == std::vector<unsigned int>{1});
+  REQUIRE(m2.getAtomWithIdx(1)->getPropIfPresent(
+      common_properties::_CXJointRingIDs, element));
+  CHECK(element.joint == std::vector<unsigned int>{1});
+  CHECK(element.excluded.empty());
+
+  m2.insertMol(*m1);
+  REQUIRE(m2.getAtomWithIdx(0)->getPropIfPresent(
+      common_properties::_CXJointRingIDs, element));
+  CHECK(element.joint == std::vector<unsigned int>{0});
+  CHECK(element.excluded == std::vector<unsigned int>{1});
+  REQUIRE(m2.getAtomWithIdx(2)->getPropIfPresent(
+      common_properties::_CXJointRingIDs, element));
+  CHECK(element.joint == std::vector<unsigned int>{2});
+  CHECK(element.excluded == std::vector<unsigned int>{3});
+  REQUIRE(m2.getAtomWithIdx(3)->getPropIfPresent(
+      common_properties::_CXJointRingIDs, element));
+  CHECK(element.joint == std::vector<unsigned int>{3});
+  CHECK(element.excluded.empty());
+}
+
 TEST_CASE("batch removal of many atoms preserves stereochemistry",
           "[editing]") {
   // Removing atoms in a batch must give the same result as removing them one
@@ -5499,6 +5527,8 @@ TEST_CASE("batch removal of many atoms preserves stereochemistry",
   // chiral tags refer to.
   auto m = "C/C=C/[C@H](N)[C@@H](O)C(=O)N[C@@H](C)C(=O)O"_smiles;
   REQUIRE(m);
+  RWMol original(*m);
+
   MolOps::addHs(*m);
   // interleave the Hs with the heavy atoms, so that removed and kept atoms
   // alternate (addHs() puts all the Hs at the end)
@@ -5516,6 +5546,14 @@ TEST_CASE("batch removal of many atoms preserves stereochemistry",
   }
   std::unique_ptr<RWMol> reordered(
       static_cast<RWMol *>(MolOps::renumberAtoms(*m, order)));
+
+  // make sure that the full removeHs call works
+  RWMol removed(*reordered);
+  MolOps::removeHs(removed);
+  REQUIRE(original.getNumAtoms() == removed.getNumAtoms());
+  REQUIRE(original.getNumBonds() == removed.getNumBonds());
+  CHECK(MolToSmiles(original) == MolToSmiles(removed));
+
   std::vector<unsigned int> toRemove;
   for (const auto atom : reordered->atoms()) {
     if (atom->getAtomicNum() == 1 || atom->getAtomicNum() == 8) {
@@ -5532,6 +5570,7 @@ TEST_CASE("batch removal of many atoms preserves stereochemistry",
     batch.removeAtom(idx);
   }
   batch.commitBatchEdit();
+
   REQUIRE(batch.getNumAtoms() == sequential.getNumAtoms());
   REQUIRE(batch.getNumBonds() == sequential.getNumBonds());
   for (const auto atom : batch.atoms()) {
@@ -5547,6 +5586,7 @@ TEST_CASE("batch removal of many atoms preserves stereochemistry",
     }
     CHECK(bonds == otherBonds);
   }
+  CHECK(MolToSmiles(batch) == MolToSmiles(sequential));
   CHECK(MolToSmiles(batch) == MolToSmiles(sequential));
 }
 
